@@ -1,4 +1,8 @@
 ---
+title: "Analysis of removals joined to ICE arrests and detention stays"
+authors:
+  - name: "Phil Neff"
+    affiliation: "Lead Data Analyst, Deportation Data Project"
 echo: false
 warning: false
 message: false
@@ -19,23 +23,23 @@ joined_w_removals <- arrow::read_parquet(here::here("data/joined-arrests-detenti
 
 ```
 
-# Joined ICE arrests > detention stays > removals
+# Summary
 
-We provide a joined table of all ICE administrative arrests with associated detention and removal information. Only rows that are associated with removals carry removal information, making it easier to count removals without filtering the dataset.
+We provide a joined table of ICE administrative arrests with associated detention and removal information. Only rows that are associated with removals carry removal information, making it easier to count removals without filtering the dataset.
 
-A subset of information about removals (`departed_date` and `departure_country`) is present in all raw ICE tables, but this not always consistent across tables. And in the detentions table, consecutive stints/stays prior to a deportation carry fields for that subsequent deportation, leading to the possibility of double-counting removals if records are not filtered correctly (for example, the best way to filter the current joined dataset to count removals would be to filter for all stays with a release reason indicating removal AND arrests without detention stays which carry removal information).
+A subset of information about removals (`departed_date` and `departure_country`) is present in each of the original tables, but this not always consistent across tables. And in the detentions table, consecutive stints/stays prior to a deportation carry fields for that subsequent deportation, leading to the possibility of double-counting removals if records are not filtered correctly ^[For example, the best way to filter the current joined dataset to count removals would be to filter for all stays with a release reason indicating removal AND arrests without detention stays which carry removal information--this is non-intuitive, particularly in our current interactive tools].
 
-In `joined-arrests-detention-stays-removals.R`, we join stays to removals based on the following criteria: generate pairs by `stay_ID` where stay bookout date falls within -5/+10 days of departed date; we match the nearest stay bookout/removal pair.
+In `joined-arrests-detention-stays-removals.R`, we join stays to removals based on the following criteria: generate `stay_ID`-`removal_ID` pairs where stay bookout date falls within -5/+10 days of departed date; we match the nearest stay bookout/removal pair.
 
-Where a stay is matched with a removal, we join selected fields from the removals table (curently `departed_date`, `departure_country`, `port_of_departure`, `docket_aor`), replacing any removals info present via the detentions table.
+Where a stay is matched with a removal, we join selected fields from the removals table (curently `departed_date`, `departure_country`, `port_of_departure`, `docket_aor`), replacing any removal info drawn from the detentions table.
 
-Where a stay doesn't match with removal, we currently retain removal info drawn from the detentions table (this includes stay-removal pairs that fall outside of the match window). We could potentially extend the scope of the match by relaxing our criteria; or we could opt to could exclude removal info for these records. These records include removal information that is clearly or possibly erroneous, including a small number of removals which predate the window of the data release.
+Where a stay doesn't match with removal, we currently retain removal info drawn from the detentions table (this includes stay-removal pairs that fall outside of the match window). We could potentially extend the scope of the match by relaxing our criteria; or we could opt to could exclude removal info for these records. These records include removal information that is clearly or possibly erroneous, including a small number of removals which predate the window of the data release. We drop removal information for all stays not ending in removal. ^[A small number of unmatched stays not ending in removal might be the only records which carry removal information for a given removal episode; this subset is hard to quantify but would be located in tiers 8-9 below.]
 
 Where an arrest is not associated with a detention stay in the joined table, we retain removal info drawn from the arrests table (we could attempt to directly match these arrests to removals by unique ID and apprehension date, which is present in the removal table).
 
 @tbl-removal-info-source summarizes the number of records by source of removal info in the final joined table.
 
-@fig-removal-info-source-week displays trends in removals by information source (Removals outside date range of release are filtered out). Note spike of arrests carrying removal information but not associated with detention stays in late 2025 (possible data omissions associated with enforcement surge?), and at right boundary of dataset (enforcement serge or right-censorship?).
+@fig-removal-info-source-week displays trends in removals by information source (Removals outside date range of release are filtered out). Note spike of arrests carrying removal information but not associated with detention stays in late 2025 (possible data omissions associated with enforcement surge?), and at right boundary of dataset (enforcement surge or right-censorship?).
 
 ```{r}
 #| label: tbl-removal-info-source
@@ -69,7 +73,7 @@ p1
 
 ```
 
-These sources of removal info have significantly different characteristics (@tbl-removal-info-source-characteristics), may influence final decisions regarding retention of removal info. Difference in removal info drawn from detentions/arrests tables highly influenced by outliers that predate release, we may want to drop all of these or include additional logic to ensure that e.g. removals post-date associated enforcement actions.
+These sources of removal info have significantly different characteristics (@tbl-removal-info-source-characteristics), which may influence our final decisions regarding retention of removal info. Removal info drawn from detentions/arrests tables includes outlier `departed_date` values that predate release, we may want to drop all of these or include additional logic to ensure that removals do not predate associated enforcement actions.
 
 ```{r}
 #| label: tbl-removal-info-source-characteristics
@@ -96,7 +100,9 @@ knitr::kable(tab2,
 
 ## Difference between removal counts by joined table approach
 
-The new joined-arrests-stays-removals table captures removal information for a very small proportion of additional records compared to the prior joined-arrests-stays table; fewer than 3500 removals over the entire period covered by the release (@fig-removal-diff). (We also lose removal information for a small subset of records not classified as removals per `stay_release_reason` but which carry removal information drawn from the detention table; see tier discussion below.)
+The new joined-arrests-stays-removals table captures removal information for a very small proportion of additional records compared to the prior joined-arrests-stays table; fewer than 3500 removals over the entire period covered by the release (@fig-removal-diff).
+
+The new joined-arrests-stays-removals does not report fewer removals for any weekly period covered by the dataset.
 
 Note discrepancy higher in late 2025-early 2026 (possible data omissions associated with enforcement surge?).
 
@@ -155,9 +161,14 @@ p3
 
 ## Conclusions
 
-Most removals occur on same day as a final detention stay indicating removal, and are trivially matched to removals table. In addition to permitting join of additional fields from removals table, the joined table gains removal information for a small number of stays lacking removal info via the detentions table. The joined table also allows simpler counting of removals, including removals following arrests without an associated detention stay.
+Most removals occur on same day as a final detention stay indicating removal, and are trivially matched to associated detention stays. In addition to permitting join of additional fields from removals table, the joined table gains removal information for a small number of stays lacking removal info via the detentions table. The joined table also allows simpler counting of removals, including removals following arrests without an associated detention stay.
 
-Cautions include questions about the nature and reliability of removal information via the arrests table for of arrests without associated detention stays; and removal information via the detentions table, where this is not matched. Should we include additional logic to ensure that removal episodes are consistently structured?
+## Cautions and Questions
+
+- Can match logic be simplified?
+- Should we include additional logic to ensure that removal episodes are consistently structured?
+- Should we exclude remaining removal information drawn from the detentions table?
+- Is removal information drawn from the arrests table reliable?
 
 ## Further work
 
@@ -310,14 +321,18 @@ Unmatched records with no indication of removal: `stay_release_reason` does not 
 
 `{r} sum(is.na(t2$stay_ID)) / nrow(t2) * 100`% of these are arrests without detentions with no associated removal.
 
-Remainder represent release from detention with no associated removal.
+Remainder represent release from detention with no associated removal:
 
 ```{r}
 
-t2 |> 
+dat <- t2 |> 
   mutate(arrest_wo_detention = is.na(stay_ID)) |>
   count(arrest_wo_detention, stay_release_reason) |>
   arrange(desc(n))
+
+knitr::kable(dat,
+  col.names = str_to_sentence(gsub("_", " ", names(dat)))
+  )
 
 ```
 
@@ -368,7 +383,7 @@ p1
 ```{r}
 
 stopifnot(sum(t3$unique_identifier %in% t1$unique_identifier, na.rm=TRUE) == 0) # No overlap with T1 because no other associated removal
-sum(t3$unique_identifier %in% t2$unique_identifier, na.rm=TRUE) / nrow(t3) # Minimal overlap with T2, indicating other stays that also don't have removal info
+# sum(t3$unique_identifier %in% t2$unique_identifier, na.rm=TRUE) / nrow(t3) # Minimal overlap with T2, indicating other stays that also don't have removal info
 
 joined_clean <- rbind(joined_clean, t3) |>
   arrange(unique_identifier)
@@ -386,9 +401,9 @@ stopifnot(nrow(joined_clean) + nrow(joined_remainder) == nrow(joined_w_removals_
 
 Remaining arrests without detention but associated with removal either via removal info in arrests table or unique ID presence in removals table.
 
-Current rule keeps departed date info from arrests table but does not attempt to match to removals table? Could try matching to removals based on apprehension date/
+Current rule keeps departed date info from arrests table but does not attempt to match to removals table. Could try matching to removals based on unique ID & apprehension date.
 
-Includes some arrests missing unique IDs: no way to be sure that this does not represent double counting.
+Includes arrests missing unique IDs: no way to be sure that these do not represent double counting.
 
 ```{r}
 
@@ -477,7 +492,7 @@ stopifnot(nrow(joined_clean) + nrow(joined_remainder) == nrow(joined_w_removals_
 
 ```
 
-### T6: Removals that disagree with match
+### T6: Matched removals which differ from departed date via detentions table
 
 *Rule: Join removal info from removals table*
 
@@ -510,8 +525,11 @@ t6_diff <- t6 |>
          bookout_to_deport_days_removal = difftime(departed_date_removal, as.Date(stay_book_out_date_time), units = "days"),
          closer_match = abs(bookout_to_deport_days_removal) < abs(bookout_to_deport_days))
 
-t6_diff |>
+dat <- t6_diff |>
   count(closer_match)
+
+knitr::kable(dat, 
+  col.names = str_to_sentence(gsub("_", " ", names(dat))))
 
 ```
 
@@ -530,11 +548,11 @@ stopifnot(nrow(joined_clean) + nrow(joined_remainder) == nrow(joined_w_removals_
 
 These are unmatched removals with associated removal info, either via detentions table or unique ID presence in removals table.
 
-Why not matched?Either out of bounds or associated removal not present in removals table.
+Why not matched? Either out of bounds or associated removal not present in removals table.
 
-If we relaxed removals match, e.g. to -7/+14 days of stay book out, we would get a few more "good matches" in this tier.
+Retaining `departed_date` from detentions table here means that some dates out of bounds of removals table are retained, could censor these.
 
-Retaining `departed_date` here means that some dates out of bounds of removals table are retained, could censor these.
+If we relaxed removals match, e.g. to -7/+14 days of stay book out, we would get a few more "good matches" from this tier.
 
 ```{r}
 
@@ -619,11 +637,16 @@ t8_records <- joined_clean |>
 
 t8_records |> count(tier)
 
-t8_records |>
+t8_records_in_other_tiers <- t8_records |>
+  filter(!str_detect(tier, "T8")) |>
   group_by(tier) |>
   summarize(n = n(),
             mean_deport_lag = mean(deport_lag, na.rm=TRUE),
             med_deport_lag = median(deport_lag, na.rm=TRUE))
+
+print(t8_records_in_other_tiers)
+
+t8 |> count(!is.na(departed_date))
 
 ```
 
@@ -655,6 +678,29 @@ joined_remainder <- joined_w_removals_interim |>
   filter(!row_joined %in% joined_clean$row_joined)
 
 stopifnot(nrow(joined_remainder) == 0)
+
+t9_records <- joined_clean |>
+  filter(unique_identifier %in% t9$unique_identifier) |>
+  mutate(
+    id_in_removals = unique_identifier %in% removals$unique_identifier,
+    departed_date_clean = as.Date(departed_date_clean),
+    deport_lag = case_when(removal_info_source == "Arrests table" ~ difftime(departed_date_clean, apprehension_date, unit = "days"),
+                                  removal_info_source == "Detentions table" ~ difftime(departed_date_clean, stay_book_out_date_time, unit = "days"),
+                                  removal_info_source == "Removals table" ~ difftime(departed_date_clean, stay_book_out_date_time, unit = "days"),
+                                  TRUE ~ NA))
+
+t9_records |> count(tier)
+
+t9_records_in_other_tiers <- t9_records |>
+  filter(!str_detect(tier, "T9")) |>
+  group_by(tier) |>
+  summarize(n = n(),
+            mean_deport_lag = mean(deport_lag, na.rm=TRUE),
+            med_deport_lag = median(deport_lag, na.rm=TRUE))
+
+print(t9_records_in_other_tiers)
+
+t9 |> count(!is.na(departed_date))
 
 ```
 
