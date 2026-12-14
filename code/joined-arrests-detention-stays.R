@@ -265,6 +265,64 @@ arrests_with_detentions <-
     .after = detention_facility_code_last
   )
 
+# ---- Follow-up: how long each arrest has been observed ----
+# The file ends on one day for everyone, so an arrest near the end has had
+# days to reach an outcome and an arrest two years back has had two years:
+# a share "deported" or "released" over a recent period is lower than over
+# an earlier one for that reason alone, and a length of stay computed over
+# closed stays leaves the longest recent ones out (they are still open).
+# These three let a user of the file say so, or condition on it:
+#   stay_open                  a detention stay with no book-out yet
+#   stay_length_days_to_date   the stay's length in days, to its book-out
+#                              or, for an open stay, to the file's last day
+#                              (a lower bound on that stay's length)
+#   days_followed_from_arrest  days from the arrest to the file's last day:
+#                              "at least N" keeps only arrests that have
+#                              had N days to reach an outcome
+# The file's last day is the latest book-in or book-out it records.
+# (Added for the Atlas report, deportationdata/atlas: not yet in the
+# codebook or the slicer dataset definition.)
+data_last_day <- as.Date(max(
+  arrests_with_detentions$stay_book_in_date_time,
+  arrests_with_detentions$stay_book_out_date_time,
+  na.rm = TRUE
+))
+arrests_with_detentions <-
+  arrests_with_detentions |>
+  mutate(
+    stay_open = has_detention_stay & is.na(stay_book_out_date_time),
+    stay_length_days_to_date = if_else(
+      has_detention_stay,
+      as.numeric(difftime(
+        coalesce(
+          stay_book_out_date_time,
+          as.POSIXct(data_last_day + 1, tz = "UTC")
+        ),
+        stay_book_in_date_time,
+        units = "days"
+      )),
+      NA_real_
+    ),
+    days_followed_from_arrest = as.integer(
+      data_last_day - as.Date(apprehension_date_time)
+    )
+  )
+
+arrests_with_detentions |>
+  col_vals_gte(
+    stay_length_days_to_date,
+    0,
+    na_pass = TRUE,
+    actions = action_levels(warn_at = 0.001, stop_at = 0.01)
+  ) |>
+  col_vals_gte(
+    days_followed_from_arrest,
+    0,
+    na_pass = TRUE,
+    actions = action_levels(warn_at = 0.001, stop_at = 0.01)
+  ) |>
+  invisible()
+
 save_outputs(arrests_with_detentions, "joined-arrests-detention-stays-latest")
 
 arrests_with_detentions |>
