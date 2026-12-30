@@ -8,10 +8,11 @@ source("code/functions/save_outputs.R")
 
 # ---- Input data ---
 facilities_df <- arrow::read_parquet(
-  "https://github.com/deportationdata/ice-detention-facilities/raw/refs/heads/main/data/facilities-latest.parquet"
+  "https://github.com/deportationdata/ice-detention-facilities/raw/refs/heads/type-detailed/data/facilities-latest.parquet"
 ) |>
-  select(-field_office) |>
-  distinct(detention_facility_code, .keep_all = TRUE)
+  select(-source) |>
+  distinct(detention_facility_code, .keep_all = TRUE) |>
+  rename_with(~ str_c("facility_", .x), -detention_facility_code)
 
 # ---- Read in deduplicated stint-level data ----
 stints_raw_df <- arrow::read_parquet("data/detention-stints-latest.parquet")
@@ -21,17 +22,7 @@ detentions_df <-
   filter(duplicate_drop_row == FALSE, !is.na(unique_identifier)) |>
   select(
     -starts_with("duplicate_"),
-    -starts_with("federal_court"),
-    -any_of(c(
-      "city",
-      "state",
-      "county",
-      "core_based_statistical_area",
-      "core_based_statistical_area_code",
-      "core_based_statistical_area_type",
-      "combined_statistical_area",
-      "combined_statistical_area_code"
-    ))
+    -any_of(setdiff(names(facilities_df), "detention_facility_code"))
   ) |>
   mutate(
     initial_bond_set_amount = as.numeric(initial_bond_set_amount)
@@ -421,63 +412,24 @@ detention_stays_df |>
   ) |>
   invisible()
 
-# ---- Merge in facility info (city, state, county, CBSA, federal court) for first/longest/last ----
+# ---- Merge in facility info for first/longest/last ----
 n_before_facility_join <- nrow(detention_stays_df)
 
 detention_stays_df <-
   detention_stays_df |>
   left_join(
-    facilities_df |>
-      select(
-        detention_facility_code,
-        city,
-        state,
-        county,
-        core_based_statistical_area,
-        core_based_statistical_area_code,
-        core_based_statistical_area_type,
-        combined_statistical_area,
-        combined_statistical_area_code,
-        starts_with("federal_court")
-      ) |>
-      rename_with(~ str_c(., "_first"), -detention_facility_code),
-    by = c("detention_facility_code_first" = "detention_facility_code"),
+    facilities_df |> rename_with(~ str_c(.x, "_first")),
+    by = "detention_facility_code_first",
     relationship = "many-to-one"
   ) |>
   left_join(
-    facilities_df |>
-      select(
-        detention_facility_code,
-        city,
-        state,
-        county,
-        core_based_statistical_area,
-        core_based_statistical_area_code,
-        core_based_statistical_area_type,
-        combined_statistical_area,
-        combined_statistical_area_code,
-        starts_with("federal_court")
-      ) |>
-      rename_with(~ str_c(., "_longest"), -detention_facility_code),
-    by = c("detention_facility_code_longest" = "detention_facility_code"),
+    facilities_df |> rename_with(~ str_c(.x, "_longest")),
+    by = "detention_facility_code_longest",
     relationship = "many-to-one"
   ) |>
   left_join(
-    facilities_df |>
-      select(
-        detention_facility_code,
-        city,
-        state,
-        county,
-        core_based_statistical_area,
-        core_based_statistical_area_code,
-        core_based_statistical_area_type,
-        combined_statistical_area,
-        combined_statistical_area_code,
-        starts_with("federal_court")
-      ) |>
-      rename_with(~ str_c(., "_last"), -detention_facility_code),
-    by = c("detention_facility_code_last" = "detention_facility_code"),
+    facilities_df |> rename_with(~ str_c(.x, "_last")),
+    by = "detention_facility_code_last",
     relationship = "many-to-one"
   )
 
@@ -513,6 +465,6 @@ detention_stays_df |>
   mutate(.chunk = ceiling(row_number() / 1e6)) |>
   group_split(.chunk, .keep = FALSE) |>
   set_names(~ str_c("Detention stays (Sheet ", seq_along(.x), ")")) |>
-  writexl::write_xlsx("data/detention-stays-latest.xlsx")
+  writexl::write_xlsx("data/detention-stays-latest.xlsx", use_zip64 = TRUE)
 
 # END.

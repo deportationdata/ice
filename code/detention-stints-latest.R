@@ -24,10 +24,11 @@ excel_list_to_date <- function(l) {
 
 # ---- Input data ---
 facilities_df <- arrow::read_parquet(
-  "https://media.githubusercontent.com/media/deportationdata/ice-detention-facilities/main/data/facilities-latest.parquet"
+  "https://github.com/deportationdata/ice-detention-facilities/raw/refs/heads/type-detailed/data/facilities-latest.parquet"
 ) |>
-  select(-field_office) |>
-  distinct(detention_facility_code, .keep_all = TRUE)
+  select(-source) |>
+  distinct(detention_facility_code, .keep_all = TRUE) |>
+  rename_with(~ str_c("facility_", .x), -detention_facility_code)
 
 # `msc_charge` : `most_serious_conviction_code` correspondence table from previous release
 msc_charge_codes_tbl <- read_csv(here::here("data/msc-charge-codes.csv"))
@@ -388,20 +389,7 @@ n_before_facility_join <- nrow(detentions_df)
 detentions_df <-
   detentions_df |>
   left_join(
-    facilities_df |>
-      select(
-        detention_facility_code,
-        city,
-        state,
-        county,
-        core_based_statistical_area,
-        core_based_statistical_area_code,
-        core_based_statistical_area_type,
-        combined_statistical_area,
-        combined_statistical_area_code,
-        #  type_ddp, # Or whatever eventual name is
-        starts_with("federal_court")
-      ),
+    facilities_df,
     by = "detention_facility_code",
     relationship = "many-to-one"
   )
@@ -415,9 +403,7 @@ detentions_df |>
       duplicate_likely,
       duplicate_drop_row,
       detention_book_out_date_time,
-      city,
-      state,
-      county
+      all_of(names(facilities_df))
     )
   ) |>
   col_vals_in_set(

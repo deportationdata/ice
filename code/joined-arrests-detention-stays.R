@@ -183,12 +183,6 @@ arrests_with_detentions <-
     ~ str_remove(.x, "_arrest$"),
     -c(file_original_arrest, sheet_original_arrest, row_original_arrest)
   ) |>
-  rename_with(
-    ~ str_c("detention_facility_", .x),
-    matches(
-      "^(city|state|county|core_based_statistical_area(_code|_type)?|combined_statistical_area(_code)?|federal_court_(district|circuit)_of_confinement)_(first|longest|last)$"
-    )
-  ) |>
   mutate(
     conviction = case_when(
       !has_detention_stay &
@@ -301,21 +295,15 @@ arrests_with_detentions <-
   relocate(unique_identifier, .before = 1) |>
   relocate(has_detention_stay, .before = stay_ID) |>
   relocate(
-    detention_facility_city_first,
-    detention_facility_state_first,
-    detention_facility_county_first,
+    starts_with("facility_") & ends_with("_first"),
     .after = detention_facility_code_first
   ) |>
   relocate(
-    detention_facility_city_longest,
-    detention_facility_state_longest,
-    detention_facility_county_longest,
+    starts_with("facility_") & ends_with("_longest"),
     .after = detention_facility_code_longest
   ) |>
   relocate(
-    detention_facility_city_last,
-    detention_facility_state_last,
-    detention_facility_county_last,
+    starts_with("facility_") & ends_with("_last"),
     .after = detention_facility_code_last
   )
 
