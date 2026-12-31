@@ -6,7 +6,7 @@ library(pointblank)
 # ---- Functions ----
 source("code/functions/check_dttm_and_convert_to_date.R")
 source("code/functions/is_not_blank_or_redacted.R")
-source("code/functions/country_code.R")
+source("https://github.com/deportationdata/shapefiles/raw/refs/heads/borders/code/functions/country_code.R")
 
 # ---- Read ----
 

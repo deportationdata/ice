@@ -36,7 +36,7 @@ msc_charge_codes_tbl <- read_csv(here::here("data/msc-charge-codes.csv"))
 source("code/functions/check_dttm_and_convert_to_date.R")
 source("code/functions/is_not_blank_or_redacted.R")
 source("code/functions/check_missing_by_source.R")
-source("code/functions/country_code.R")
+source("https://github.com/deportationdata/shapefiles/raw/refs/heads/borders/code/functions/country_code.R")
 
 col_types <- c(
   "numeric", # Birth Year
