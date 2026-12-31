@@ -1,0 +1,442 @@
+---
+title: "Arrests-level table via three-way join with detention stays and removals"
+authors:
+  - name: "Phil Neff"
+    affiliation: "Lead Data Analyst, Deportation Data Project"
+echo: false
+warning: false
+message: false
+error: false
+output: pdf
+---
+
+```{r setup}
+#| echo: false
+
+options(scipen = 999)
+
+# ---- Packages ----
+library(tidyverse)
+library(tidylog)
+library(pointblank)
+library(igraph)
+
+# ---- Read in source data ----
+detention_stays <- arrow::read_parquet(here::here("data/detention-stays-latest.parquet"))
+arrests <- arrow::read_parquet(here::here("data/arrests-latest.parquet"))
+removals <- arrow::read_parquet(here::here("data/removals-latest.parquet"))
+
+```
+
+# Summary
+
+The ICE removals table includes the field `apprehension_date` which provides a consistent match to the arrests table's `apprehension_date`. A one-way join of arrests to detention stays to removals is less robust than a combined approach which independently matches arrests to stays, arrests to removals, and remaining stays to removals, then links each arrest to at most one stay and one removal.
+
+This approach also shows that the removals table `latest_apprehension_program_code` is highly consistent with `final_program` in the arrests and detentions tables, confirming that all arrests are associated with ICE ERO. The field `final_program` in the removals table encodes something different from the apprehension final program.
+
+# Method and diagnostic checks
+
+First we prepare each table. Arrests and removals are deduplicated; detention stays are already deduplicated.
+
+```{r prepare_tables}
+#| echo: false
+
+# ---- Check: source data ----
+detention_stays |>
+  col_exists(
+    c(
+      stay_ID,
+      unique_identifier,
+      stay_book_in_date_time,
+      stay_book_out_date_time,
+      final_program
+    )
+  ) |>
+  rows_distinct(
+    stay_ID,
+    actions = action_levels(warn_at = 0.0001, stop_at = 0.001)
+  ) |>
+  col_vals_not_null(
+    stay_ID,
+    actions = action_levels(warn_at = 0.001, stop_at = 0.01)
+  ) |>
+  col_vals_not_null(
+    stay_book_in_date_time,
+    actions = action_levels(warn_at = 0.01, stop_at = 0.05)
+  ) |>
+  invisible()
+
+arrests |>
+  col_exists(
+    c(
+      unique_identifier,
+      apprehension_date_time,
+      apprehension_method,
+      apprehension_criminality,
+      apprehension_aor,
+      duplicate_episode_first,
+      file_original,
+      row_original,
+      sheet_original
+    )
+  ) |>
+  col_vals_not_null(
+    apprehension_date_time,
+    actions = action_levels(warn_at = 0.01, stop_at = 0.05)
+  ) |>
+  invisible()
+
+removals |>
+  col_exists(
+    c(
+      unique_identifier,
+      departed_date,
+      departure_country,
+      port_of_departure,
+      docket_aor,
+      file_original,
+      row_original,
+      sheet_original
+    )
+  ) |>
+  col_vals_not_null(
+    departed_date,
+    actions = action_levels(warn_at = 0.01, stop_at = 0.05)
+  ) |>
+  invisible()
+
+# ---- Deduplicate arrests: one per episode ----
+arrests_deduped <-
+  arrests |>
+  filter(!duplicate_drop_row == TRUE) |>
+  select(
+    -duplicate_episode_identifier,
+    -duplicate_episode_first,
+    -duplicate_likely,
+    -apprehension_state_original,
+    -duplicate_drop_row
+  ) |>
+  mutate(arrest_ID = row_number())
+
+stopifnot(nrow(arrests_deduped) == length(unique(arrests_deduped$arrest_ID)))
+
+# ---- Deduplicate removals: one per episode ----
+
+removals_deduped <-
+  removals |>
+  filter(!duplicate_drop_row == TRUE) |>
+  select(
+    -duplicate_episode_count,
+    -duplicate_episode_first,
+    -duplicate_episode_last,
+    -duplicate_likely,
+    -duplicate_drop_row
+  ) |>
+  mutate(removal_ID = row_number())
+
+# Add flag for `apprehension_program_group`
+ice_programs <- unique(arrests_deduped$final_program)
+
+hsi_programs <- c(
+  "Homeland Security Investigations", "HSI Criminal Arrest Only"
+)
+
+other_programs <- c(
+  "Adjudications", "Asylum", "Examinations", "Quick Response Team",
+  "DHS HQ I & A", "DHS HQ Civil Rights and Liberties",
+  "Default program area for interface records",
+  "PICS Default Value - for user initialization only",
+  "Non-User Fee Investigations", "User Fee Investigations",
+  "Intelligence", "Joint Terrorism Task Force"
+)
+
+removals_deduped <- removals_deduped |>
+  mutate(
+    final_program_group = case_when(
+      is.na(final_program) ~ NA,
+      str_detect(final_program, "Border Patrol|Inspections") ~ "CBP",
+      final_program %in% hsi_programs ~ "ICE - HSI/investigations",
+      final_program %in% other_programs ~ "other",
+      TRUE ~ "ICE"
+    ),
+    apprehension_program_group = case_when(
+      is.na(latest_apprehension_program) ~ NA,
+      str_detect(latest_apprehension_program, "Border Patrol|Inspections") ~ "CBP",
+      latest_apprehension_program %in% hsi_programs ~ "ICE - HSI/investigations",
+      latest_apprehension_program %in% other_programs ~ "other",
+      TRUE ~ "ICE"
+    )
+  )
+
+detention_stays <- detention_stays |>
+  mutate(
+    final_program_group = case_when(
+      is.na(final_program) ~ NA,
+      str_detect(final_program, "Border Patrol|Inspections") ~ "CBP",
+      final_program %in% hsi_programs ~ "ICE - HSI/investigations",
+      final_program %in% other_programs ~ "other",
+      TRUE ~ "ICE"
+    )
+  )
+
+# Make arrests table `final_program_group` consistent with above;
+# all are ERO or ERO reprocessed
+# NOTE: Use derived column for production?
+# arrests_deduped$final_program_group <- "ICE - ERO"
+
+```
+
+The following `final_program` values are coded as "ICE": `r paste(ice_programs, sep=", ")` (these account for all `final program` values in the arrests table).
+
+The following `final_program` values are coded as "ICE - HSI": `r paste(hsi_programs, sep=", ")`.
+
+The following `final_program` values with keywords "Border Patrol" or "Inspections" are classified as "CBP": `r paste(unique(detention_stays[which(str_detect(detention_stays$final_program, "Border Patrol|Inspections")), "final_program"]), sep=", ")`.
+
+## Match arrests to removals
+
+We join the arrest and removal tables based on exact match of the fields `unique_identifier` and `apprehension_date`, filter out removals which post-date a matched arrest based on `departed_date`, and then select the closest matched arrest in cases where multiple matches are found.
+
+```{r match_arrests_removals}
+
+# ---- Match arrests to removals via `apprehension_date` ----
+
+arrest_removal_candidates <-
+  arrests_deduped |>
+  filter(!is.na(unique_identifier), !is.na(apprehension_date)) |>
+  select(arrest_ID, unique_identifier, apprehension_date) |>
+  inner_join(
+    removals_deduped |> select(removal_ID, unique_identifier, apprehension_date, departed_date),
+    by = c("unique_identifier", "apprehension_date"),
+    relationship = "many-to-many"
+  )
+
+# Check: how often is the match not one-to-one?
+match_check <- arrest_removal_candidates |> add_count(arrest_ID, name = "removals_per_arrest") |>
+  add_count(removal_ID, name = "arrests_per_removal") |>
+  count(removals_per_arrest, arrests_per_removal) |>
+  mutate(pct = n / sum(n))
+
+stopifnot(match_check$pct[1] > 0.99)
+
+removal_before_arrest <-
+  arrest_removal_candidates |>
+  # a removal can't result from an arrest that came after it
+  filter(departed_date < apprehension_date)
+
+arrest_removal_pairs <-
+  arrest_removal_candidates |>
+  # a removal can't result from an arrest that came after it
+  filter(departed_date >= apprehension_date) |>
+  slice_min(departed_date, n = 1, with_ties = FALSE, by = arrest_ID) |>
+  select(arrest_ID, removal_ID)
+
+```
+
+Greater than `r round(match_check$pct[1] * 100, 1)`% of candidate matches are one to one (arrest are matched to a single removal), and `r round(100 - nrow(removal_before_arrest) / nrow(arrest_removal_candidates) * 100, 1)`% of matches pass the `departed_date` greater than or equal to `apprehension_date` logic.
+
+## Match stays to removals
+
+Stays are matched to removals using the same logic as applied previously: removal departure date falls within five days before and ten days after detention stay book-out date.
+
+```{r match_stays_removals}
+
+# ---- Match stays to removals: book-out date vs departed date ----
+stay_removal_candidates <-
+  detention_stays |>
+  filter(!is.na(stay_ID), !is.na(unique_identifier)) |>
+  select(stay_ID, unique_identifier, stay_book_out_date_time) |>
+  inner_join(
+    removals_deduped |>
+      select(removal_ID, unique_identifier, departed_date),
+    by = "unique_identifier",
+    relationship = "many-to-many"
+  ) |>
+  # positive = departed after book-out
+  mutate(
+    days_to_departure = as.numeric(
+      departed_date - as_date(stay_book_out_date_time)
+    )
+  ) |>
+  # keep departures 5 days before to 10 days after book-out
+  filter(between(days_to_departure, -5, 10))
+
+# Check: how often is the match not one-to-one?
+match_check <- stay_removal_candidates |>
+  add_count(stay_ID, name = "removals_per_stay") |>
+  add_count(removal_ID, name = "stays_per_removal") |>
+  count(removals_per_stay, stays_per_removal) |>
+  mutate(pct = n / sum(n))
+
+stopifnot(match_check$pct[1] > 0.99)
+
+stay_removal_pairs <-
+  stay_removal_candidates |>
+  # closest removal per stay, then closest stay per removal
+  slice_min(abs(days_to_departure), n = 1, with_ties = FALSE, by = stay_ID) |>
+  slice_min(abs(days_to_departure), n = 1, with_ties = FALSE, by = removal_ID) |>
+  select(stay_ID, removal_ID)
+
+```
+
+Greater than `r round(match_check$pct[1] * 100, 1)`% of candidate matches are one-to-one.
+
+## Match stays to arrests
+
+Stays are matched to arrests following the same logic as applied previously: closest arrest within 10 days before to 5 days after book-in.
+
+```{r match_stays_arrests}
+
+# ---- Match stays to arrests: book-in vs apprehension ----
+stay_arrest_candidates <-
+  detention_stays |>
+  filter(!is.na(stay_ID), !is.na(unique_identifier)) |>
+  select(stay_ID, unique_identifier, stay_book_in_date_time) |>
+  inner_join(
+    arrests_deduped |>
+      select(arrest_ID, unique_identifier, apprehension_date_time),
+    by = "unique_identifier",
+    relationship = "many-to-many"
+  ) |>
+  mutate(
+    time_diff = as.numeric(difftime(
+      apprehension_date_time, stay_book_in_date_time, units = "hours"
+    ))
+  ) |>
+  # keep arrests 10 days before to 5 days after book-in
+  filter(between(time_diff, 24 * -10, 24 * 5))
+
+match_check <- stay_arrest_candidates |>
+  add_count(stay_ID, name = "arrests_per_stay") |>
+  add_count(arrest_ID, name = "stays_per_arrest") |>
+  count(arrests_per_stay, stays_per_arrest) |>
+  mutate(pct = n / sum(n))
+
+stay_arrest_pairs <- stay_arrest_candidates |>
+  # closest arrest per stay, then closest stay per arrest
+  slice_min(abs(time_diff), n = 1, with_ties = FALSE, by = stay_ID) |>
+  slice_min(abs(time_diff), n = 1, with_ties = FALSE, by = arrest_ID) |>
+  select(stay_ID, arrest_ID)
+
+# ---- Check: stay-arrest pairs ----
+stay_arrest_pairs |>
+  rows_distinct(
+    stay_ID,
+    actions = action_levels(warn_at = 0.0001, stop_at = 0.001)
+  ) |>
+  rows_distinct(
+    arrest_ID,
+    actions = action_levels(warn_at = 0.0001, stop_at = 0.001)
+  ) |>
+  col_vals_not_null(
+    stay_ID,
+    actions = action_levels(warn_at = 0.001, stop_at = 0.01)
+  ) |>
+  col_vals_not_null(
+    arrest_ID,
+    actions = action_levels(warn_at = 0.001, stop_at = 0.01)
+  ) |>
+  invisible()
+
+# ---- Check: all pairs are one-to-one ----
+stopifnot(
+  !anyDuplicated(stay_removal_pairs$stay_ID),
+  !anyDuplicated(stay_removal_pairs$removal_ID),
+  !anyDuplicated(stay_arrest_pairs$stay_ID),
+  !anyDuplicated(stay_arrest_pairs$arrest_ID),
+  !anyDuplicated(arrest_removal_pairs$arrest_ID),
+  !anyDuplicated(arrest_removal_pairs$removal_ID)
+)
+
+```
+
+Greater than `r round(match_check$pct[1] * 100, 1)`% of candidate matches are one-to-one.
+
+## Match checks
+
+Before proceeding, check characteristics of the resulting match pair groups.
+
+### Check 1: How many potential matches lost due to match selection logic?
+
+```{r match_diagnostics_1}
+
+# ---- Diagnostics ----
+
+# 1. possible matches lost to match order: neither side ended up linked
+# Only one is a record with an anomalous detention stay the week after purported removal,
+# both linked to same removal, which is matched with previous stay.
+stay_removal_lost <- stay_removal_candidates |>
+  filter(
+    !stay_ID %in% stay_removal_pairs$stay_ID,
+    !removal_ID %in% stay_removal_pairs$removal_ID
+  ) 
+  
+stay_removal_lost |>
+  nrow()
+
+# Only a handful, e.g. both stays match to same arrest, only closest match is picked, so one arrest and one stay unmatched
+stay_arrest_lost <- stay_arrest_candidates |>
+  filter(
+    !stay_ID %in% stay_arrest_pairs$stay_ID,
+    !arrest_ID %in% stay_arrest_pairs$arrest_ID
+  )
+
+stay_arrest_lost |>
+  nrow()
+
+# Should be removals predating associated arrests?
+arrest_removal_lost <- arrest_removal_candidates |>
+  filter(
+    !removal_ID %in% arrest_removal_pairs$removal_ID,
+    !arrest_ID %in% arrest_removal_pairs$arrest_ID
+  )
+  
+arrest_removal_lost |>
+  nrow()
+
+```
+
+Fewer than 99% in all sets of candidate pairs.
+
+One lost stay-removal pair is an anomalous detention stay the week after purported removal, which is matched with a previous stay.
+
+A handful of 
+
+```{r match_diagnostics_2}
+
+# 2. do links agree with the recorded release reason?
+# 98% of detention stays with `stay_release_reason` == "Removed" linked with removal
+detention_stays |>
+  mutate(linked = if_else(stay_ID %in% stay_removal_pairs$stay_ID, "linked", "not_linked")) |>
+  count(stay_release_reason, linked) |>
+  pivot_wider(names_from = linked, values_from = n, values_fill = 0) |>
+  mutate(pct_linked = linked / (linked + not_linked)) |>
+  arrange(desc(linked + not_linked)) |>
+  print(n = Inf)
+
+```
+
+```{r match_diagnostics_3}
+
+# 3. Compare robustness of previous approach matching arrests to removals via stays ("stay route")
+# Join arrests to removals via stay
+stay_route <-
+  inner_join(stay_arrest_pairs, stay_removal_pairs, by = "stay_ID") |>
+  select(arrest_ID, removal_ID_stay = removal_ID)
+
+# Compare arrests joined to removals directly versus arrests joined to 
+# removals via stay (previous approach). 92% of matches agree, use stay
+# route as well to bring linkage up to 99% with only 124 disagreements.
+full_join(arrest_removal_pairs, stay_route, by = "arrest_ID") |>
+  mutate(
+    result = case_when(
+      is.na(removal_ID_stay) ~ "date match only",
+      is.na(removal_ID) ~ "stay route only",
+      removal_ID == removal_ID_stay ~ "agree",
+      TRUE ~ "disagree"
+    )
+  ) |>
+  count(result) |>
+  mutate(pct = n / sum(n)) |>
+  print()
+
+```
