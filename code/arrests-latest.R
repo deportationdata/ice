@@ -3,6 +3,9 @@ library(tidyverse)
 library(tidylog)
 library(pointblank)
 
+# ---- Functions ----
+source("https://github.com/deportationdata/shapefiles/raw/refs/heads/borders/code/functions/country_code.R")
+
 # ---- Read in files ----
 arrests_df <-
   arrow::read_parquet("data/intermediate/arrests-latest-read.parquet")
@@ -84,7 +87,14 @@ arrests_df <-
     apprehension_combined_statistical_area,
     apprehension_combined_statistical_area_code,
     .after = apprehension_city_common_case
-  )
+  ) |>
+  mutate(across(
+    c(citizenship_country, departure_country),
+    country_code,
+    .names = "{.col}_code"
+  )) |>
+  relocate(citizenship_country_code, .after = citizenship_country) |>
+  relocate(departure_country_code, .after = departure_country)
 
 # ---- Save Outputs ----
 source("code/functions/save_outputs.R")
