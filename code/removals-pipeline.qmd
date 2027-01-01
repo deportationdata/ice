@@ -34,9 +34,9 @@ In `joined-arrests-detention-stays-removals.R`, we join stays to removals based 
 
 Where a stay is matched with a removal, we join selected fields from the removals table (curently `departed_date`, `departure_country`, `port_of_departure`, `docket_aor`), replacing any removal info drawn from the detentions table.
 
-Where a stay doesn't match with removal, we currently retain removal info drawn from the detentions table (this includes stay-removal pairs that fall outside of the match window). We could potentially extend the scope of the match by relaxing our criteria; or we could opt to could exclude removal info for these records. These records include removal information that is clearly or possibly erroneous, including a small number of removals which predate the window of the data release. We drop removal information for all stays not ending in removal.^[A small number of unmatched stays not ending in removal might be the only records which carry removal information for a given removal episode; this subset is hard to quantify but would be located in tiers 8-9 below.]
+Where a stay doesn't match with removal, we currently retain removal info drawn from the detentions table (this includes stay-removal pairs that fall outside of the match window). We could potentially extend the scope of the match by relaxing our criteria; or we could opt to could exclude removal info for these records. These records include removal information that is clearly or possibly erroneous, including a small number of removals which predate the window of the data release. We drop removal information for all stays not ending in removal.^[A small number of unmatched stays not ending in removal might be the only records which carry removal information for a given removal episode; this subset is difficult to quantify without a case-level identifier variable.]
 
-Where an arrest is not associated with a detention stay in the joined table, we retain removal info drawn from the arrests table (we could attempt to directly match these arrests to removals by unique ID and apprehension date, which is present in the removal table).
+Where an arrest is not associated with a detention stay in the joined table, we retain removal info drawn from the arrests table (we could attempt to directly match these arrests to removals by unique ID and apprehension date, which is present in the removal table). About half of these have a `departed_date` which predates their `apprehension_date`, which suggests that many of these may be arrests which carry information for a prior removal.
 
 @tbl-removal-info-source summarizes the number of records by source of removal info in the final joined table.
 
@@ -182,6 +182,8 @@ Most removals occur on same day as a final detention stay indicating removal, an
 
 ## Appendix: Tier characteristics
 
+Note this table is generated after we have dropped removal information for stays not ending in removal, so we lose some diagnostic information for Tier 1.
+
 ```{r}
 
 tier_char <- joined_w_removals |> 
@@ -190,13 +192,36 @@ tier_char <- joined_w_removals |>
          has_departed_date = !is.na(departed_date),
          id_in_removals = unique_identifier %in% removals$unique_identifier,
          is_arrest_wo_detention = is.na(stay_ID)) |>
-  count(has_departed_date, id_in_removals, tier) |>
-  arrange(tier) 
+  count(has_departed_date, id_in_removals, removal_info_source) |>
+  arrange(removal_info_source) 
   # |>
   # mutate(pct = n / sum(n) * 100,
   #        total_pct = cumsum(pct))
 
 knitr::kable(tier_char,
   col.names = str_to_sentence(gsub("_", " ", names(tier_char))))
+
+```
+
+```{r}
+
+detentions_table <- joined_w_removals |>
+  filter(removal_info_source == "Detentions table") |>
+  mutate(out_of_bounds = departed_date <= "2022-10-01",
+         removal_before_book_in = stay_book_in_date_time >= departed_date)
+
+detentions_table |> count(out_of_bounds, removal_before_book_in)
+
+```
+
+
+```{r}
+
+arrests_table <- joined_w_removals |>
+  filter(removal_info_source == "Arrests table") |>
+  mutate(out_of_bounds = departed_date <= "2022-10-01",
+         removal_before_arrest = apprehension_date >= departed_date)
+
+arrests_table |> count(out_of_bounds, removal_before_arrest)
 
 ```

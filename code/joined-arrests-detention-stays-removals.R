@@ -38,9 +38,10 @@ stay_removal_pairs <-
     relationship = "many-to-many"
   ) |>
   mutate(
+    # Latter event first
     time_diff = as.numeric(difftime(
-      stay_book_out_date_time,
       departed_date_removal,
+      stay_book_out_date_time,
       units = "hours"
     ))
   ) |>
@@ -73,26 +74,26 @@ joined_arrests_detention_stays_removals <-
     by = "stay_ID",
     relationship = "one-to-one"
   ) |>
-  mutate(is_removal = stay_release_reason %in% c("Removed", "Voluntary departure", "Voluntary Return", "Title 42 Return"),
+  mutate(is_removal = stay_release_reason %in% 
+          c("Removed",
+            "Voluntary departure",
+            "Voluntary Return",
+            "Title 42 Return"),
          row_joined = row_number())
 
 stopifnot(nrow(joined_arrests_detention_stays_removals) == n_pre)
 
 # Reconstruct clean table with merged fields from removals in tiers
 
-joined_arrests_detention_stays_removals <- joined_arrests_detention_stays_removals |>
-  mutate(is_removal = stay_release_reason %in% c("Removed", "Voluntary departure", "Voluntary Return", "Title 42 Return"),
-         row_joined = row_number(),
-         )
-
-# Arrests without detention
+# Tier 0: Arrests without detention
 t0 <- joined_arrests_detention_stays_removals |>
-  filter(is.na(stay_ID)) |>
-  mutate(departed_date_clean = departed_date,
+  filter(is.na(stay_ID) # Arrest not matched to detention stay
+        )|> 
+  # Retain removal info if present
+  mutate(departed_date_clean = departed_date, 
          departure_country_clean = departure_country,
-         port_of_departure_clean = NA,
+         port_of_departure_clean = NA, # Create empty fields for rbind
          docket_aor_clean = NA,
-         tier = "T0: Arrests without detention",
          removal_info_source = "Arrests table")
 
 joined_clean <- t0 |>
@@ -101,15 +102,16 @@ joined_clean <- t0 |>
 joined_remainder <- joined_arrests_detention_stays_removals |>
   filter(!row_joined %in% joined_clean$row_joined)
 
-# Detention stays not ending in removal
+# Tier 1: Detention stays not ending in removal
 t1 <- joined_remainder |>
-  filter(!is.na(stay_ID),
-         is_removal == FALSE) |>
+  filter(!is.na(stay_ID), # Arrest matched to detention stay
+         is_removal == FALSE # Stay does not end in removal
+        ) |> 
+  # No removal info retained
   mutate(departed_date_clean = NA,
          departure_country_clean = NA,
          port_of_departure_clean = NA,
          docket_aor_clean = NA,
-         tier = "T1: Detention stays not ending in removal",
          removal_info_source = NA)
 
 joined_clean <- rbind(joined_clean, t1) |>
@@ -118,16 +120,17 @@ joined_clean <- rbind(joined_clean, t1) |>
 joined_remainder <- joined_arrests_detention_stays_removals |>
   filter(!row_joined %in% joined_clean$row_joined)
 
-# Detention stays ending in removal and matched to removal
+# Tier 2: Detention stays ending in removal and matched to removal
 
 t2 <- joined_remainder |>
-  filter(!is.na(removal_ID),
-         is_removal == TRUE) |>
+  filter(is_removal == TRUE, # Detention stay ends in removal
+    !is.na(removal_ID) # Detention stay matched to removal
+        ) |>
+  # Retain removal fields from removals table
   mutate(departed_date_clean = departed_date_removal,
          departure_country_clean = departure_country_removal,
          port_of_departure_clean = port_of_departure_removal,
          docket_aor_clean = docket_aor_removal,
-         tier = "T2: Detention stays ending in removal and matched to removal",
          removal_info_source = "Removals table")
 
 joined_clean <- rbind(joined_clean, t2) |>
@@ -136,16 +139,17 @@ joined_clean <- rbind(joined_clean, t2) |>
 joined_remainder <- joined_arrests_detention_stays_removals |>
   filter(!row_joined %in% joined_clean$row_joined)
 
-# Remaining detention stays ending in removal but not matched
+# Tier 3: Remaining detention stays ending in removal but not matched
 
 t3 <- joined_remainder |>
-  filter(is.na(removal_ID),
-         is_removal == TRUE) |>
+  filter(is_removal == TRUE, # Detenion stay ending in removal
+         is.na(removal_ID) # Stay not matched to removal
+         ) |>
+  # Retain removal info if present
   mutate(departed_date_clean = departed_date,
          departure_country_clean = departure_country,
          port_of_departure_clean = NA,
          docket_aor_clean = NA,
-         tier = "T3: Remaining detention stays ending in removal but not matched",
          removal_info_source = "Detentions table")
 
 joined_clean <- rbind(joined_clean, t3) |>
